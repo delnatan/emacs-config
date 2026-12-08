@@ -1,0 +1,73 @@
+From 1b32a040fa5e1424fbdd1c03d03411ebaaaca6f9 Mon Sep 17 00:00:00 2001
+From: Daniel Elnatan <4480843+delnatan@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 12:13:13 -0700
+Subject: [PATCH 1/5] Make the ioloop process filter re-entrant
+
+An event handler can end up calling `accept-process-output', e.g.
+through `sit-for' or `read-from-minibuffer', which may re-enter the
+process filter before the previous call has finished dispatching its
+events.  `zmq--subprocess-filter' only moves the process mark after
+all events are dispatched, so a nested call would resume parsing at
+the wrong position and corrupt every message received afterwards.
+
+* jupyter-ioloop.el (jupyter-ioloop--process-filter): New function.
+(jupyter-ioloop-start): Use it as the process filter.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ jupyter-ioloop.el | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/jupyter-ioloop.el b/jupyter-ioloop.el
+index 4ae320c..b54aeb5 100644
+--- a/jupyter-ioloop.el
++++ b/jupyter-ioloop.el
+@@ -415,6 +415,37 @@ polling the STDIN file handle."
+        (t
+         (funcall handler event))))))
+ 
++(defun jupyter-ioloop--process-filter (process output)
++  "Read the events in PROCESS' OUTPUT and pass them to its `:filter'.
++This replaces `zmq--subprocess-filter' so that the filter can be
++re-entered.  An event handler can end up calling
++`accept-process-output', e.g. through `sit-for' or
++`read-from-minibuffer', which may call this filter again before
++the previous call has finished dispatching its events.
++`zmq--subprocess-filter' only moves the process mark after all
++events are dispatched, so a nested call would insert its output
++before any partially read s-expression and resume parsing at the
++wrong position, corrupting every message received afterwards.
++
++Here the process mark is moved as soon as OUTPUT has been read
++and events are taken from a queue shared by all calls so that
++they are dispatched in the order they were received."
++  (zmq--subprocess-handle-stderr process)
++  (with-current-buffer (process-buffer process)
++    (goto-char (process-mark process))
++    (let ((events (let ((inhibit-read-only t))
++                    (zmq--subprocess-read-output output))))
++      (set-marker (process-mark process) (point-max))
++      (process-put process :pending-events
++                   (nconc (process-get process :pending-events) events))))
++  (let ((filter (process-get process :filter)))
++    (while (process-get process :pending-events)
++      (let ((event (pop (process-get process :pending-events))))
++        (if (eq (car-safe event) 'error)
++            (signal 'zmq-subprocess-error (cdr event))
++          (with-demoted-errors "Error in ZMQ subprocess filter: %S"
++            (funcall filter event)))))))
++
+ (cl-defmethod jupyter-ioloop-start ((ioloop jupyter-ioloop)
+                                      handler
+                                      &key buffer)
+@@ -448,6 +479,7 @@ the IOLOOP subprocess buffer, see `zmq-start-process'."
+                     (jupyter-ioloop--function ioloop (when stdin port))
+                     :filter (jupyter-ioloop--make-filter ioloop handler)
+                     :buffer buffer)))
++      (set-process-filter process #'jupyter-ioloop--process-filter)
+       (oset ioloop process process)
+       (when stdin
+         (process-put process :stdin stdin))
+-- 
+2.54.0 (Apple Git-157)
+

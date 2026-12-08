@@ -238,9 +238,8 @@ For better dired experience, use the `gls` tool.
 (use-package dired
   :straight (:type built-in)
   :custom
-  (insert-directory-program
-   (or (executable-find "gls")
-       "/opt/homebrew/bin/gls"))
+  ;; GNU ls is the system ls on Linux
+  (insert-directory-program "ls")
   (dired-use-ls-dired t)
   (dired-listing-switches
    "-alh --group-directories-first --sort=extension")
@@ -454,9 +453,9 @@ Since eglot is the LSP client, you can also configure each LSP settings 'globall
                '((python-mode python-ts-mode) . venv-manager-eglot-contact))
   (setq-default eglot-workspace-configuration
                 #'venv-manager-eglot-workspace-configuration)
-  ;; eglot's didChangeWatchedFiles support opens one kqueue fd per directory,
-  ;; which exhausts Emacs' fd limit on macOS (esp. with a .venv in the
-  ;; project); pyright does its own file watching, so skip the client side.
+  ;; eglot's didChangeWatchedFiles support adds one file watch per directory,
+  ;; which can exhaust watch limits (esp. with a .venv in the project); the
+  ;; Python servers do their own file watching, so skip the client side.
   (advice-add 'eglot--watch-globs :override #'ignore))
 #+end_src
 
@@ -502,10 +501,11 @@ Use `treesit-fold` for code folding
 #+end_src
 
 For general code formatting I use ~apheleia~. Python code formatting uses =ruff=
-installed via homebrew. Doing so will obviate installing a formatter for every
-Python environment.
+installed once with =uv tool install ruff= (linux/setup.sh does it). Doing so will
+obviate installing a formatter for every Python environment.
 
-For ~rustfmt~ and ~prettier~ you need to install those with homebrew.
+~rustfmt~ comes with rustup; install ~prettier~ with npm or the distro's package
+manager.
 
 #+begin_src emacs-lisp
 (use-package apheleia
@@ -628,8 +628,10 @@ Simple Python setup using venv for managing environments. I've been using `uv` t
    '("~/envs"
      "~/uv-workspaces")))
 
-;; set the default python to 'utils' (remember to create this!)
-(activate-venv "utils")
+;; set the default python to 'utils' (linux/setup.sh creates it);
+;; skip quietly if it doesn't exist yet so startup doesn't fail
+(when (assoc "utils" (venv-manager--list-venvs))
+  (activate-venv "utils"))
 #+end_src
 
 #+begin_src emacs-lisp
@@ -1042,39 +1044,12 @@ To justify both sides evenly like Rougier's examples. Use enriched-mode and pres
 * Nicolas Rougier's tools
 
 #+begin_src emacs-lisp
-(use-package notes-list
-  :straight nil
-  :load-path "~/Apps/emacs/notes-list"
-  :bind (("C-c n n" . notes-list-new-note)
-         ("C-c n l" . notes-list))
-  :custom
-  (notes-list-directories '("~/Library/CloudStorage/Dropbox/org/notes"
-                            "~/Documents/howtos/"
-                            "~/Documents/org")))
-
 ;; [2025-12-29 Mon] trying out buffer-box
 (use-package buffer-box
   :straight (buffer-box :type git :host github
                         :repo "rougier/buffer-box")
   :bind
   ("C-c v b" . buffer-box))
-#+end_src
-
-
-* Claude-coded tools
-:PROPERTIES:
-:header-args: :tangle yes
-:END:
-
-#+begin_src emacs-lisp
-;; for drawing
-(use-package mote
-  :straight nil
-  :load-path "~/Apps/emacs/mote-el")
-
-(use-package svg-lib
-  :straight nil
-  :load-path "~/Apps/emacs/de-svg-lib")
 #+end_src
 
 
@@ -1120,8 +1095,6 @@ Minor reconfiguration of ~org-mode~.
                 :image-size-adjust '(1.7 . 1.5)
                 :latex-compiler '("xelatex -no-pdf -interaction nonstopmode -output-directory %o %f")
                 :image-converter '("dvisvgm %f -n -b min -c %S -o %O")))
-  ;; Help dvisvgm find ghostscript on macOS (Homebrew)
-  (setenv "LIBGS" "/opt/homebrew/lib/libgs.dylib")
   ;; Ensure the preview tmp directory exists
   (make-directory (expand-file-name "~/.emacs.d/tmp") t)
   :bind (("C-c l" . org-store-link)
@@ -1234,11 +1207,10 @@ Setup a more modern-looking org-mode and use ~org-fragtog~ for nicer experience 
 
 A neat trick for when writing LaTeX snippets is the =C-c C-x C-l= keybinding to show/hide preview of latex. You enclose the expression with =\[= and =\]= or =$=.
 
-For some reason, I'm having trouble (specifically on MacOS) rendering LaTeX fragments within an org document whenever the org file is in any of my Dropbox folder. So here I'm trying to see if changing the temporary directory to be in an absolute local folder instead of a relative one helps. This didn't solve the problem! But going straight to the directory at =~/Library/CloudStorage/Dropbox= doesn't!
+Keep LaTeX preview images in one local folder instead of next to each org file.
 
 #+begin_src emacs-lisp
 (setq org-preview-latex-image-directory (expand-file-name "~/.emacs.d/tmp/"))
-(setq temporary-file-directory (file-truename "~/.emacs.d/tmp"))
 #+end_src
 
 To preview images =C-c C-x C-v= or invoke =org-toggle-inline-images=. Images are inserted like regular links, just enclose a path to an image file with =[[<path_to_image>]]=.
@@ -1294,48 +1266,11 @@ For citations, I want to use csl styles, so I'll need the ~citeproc~ package
   :straight t)
 #+end_src
 
-*** Manuscript workflow (one bibliography per manuscript)
-
-1. In Zotero, make a collection for the manuscript. Right-click it → Export
-   Collection → Better BibTeX, tick *Keep updated*, and save it as
-   =references.bib= in the manuscript folder. Adding a paper to the collection
-   updates the file, and citar picks up the change.
-2. Point the document at it with ~#+BIBLIOGRAPHY~ and choose an export style
-   with ~#+CITE_EXPORT~: =csl <style.csl>= (via citeproc) for Word/HTML drafts,
-   or =biblatex= for LaTeX submissions. CSL styles downloaded through Zotero
-   live in =~/Zotero/styles/=.
-3. Put a =.dir-locals.el= in the manuscript folder so only the local
-   =references.bib= is offered and exported there (otherwise the global library
-   is used too, and the folder sent to a journal can be missing references).
-   Press =!= the first time Emacs asks whether to trust it.
-   #+begin_src emacs-lisp :tangle no
-((org-mode . ((org-cite-global-bibliography . nil)
-              (citar-bibliography . nil))))
-   #+end_src
-
-Keys: =C-c b= inserts a citation (a single citation can cite several
-references; finish with =M-<return>=), typing =@= completes citation keys,
-=C-c B= on a citation opens its PDF/URL/entry, and =C-.= (embark) on a citation
-or a candidate in the =C-c b= picker lists more actions.
-
-#+begin_src org
-
-,#+TITLE: My Paper
-,#+BIBLIOGRAPHY: references.bib
-,#+CITE_EXPORT: csl ~/Zotero/styles/nature.csl
-,* Introduction
-Here is a claim supported by evidence [cite:@smith2020].
-
-,* References
-,#+PRINT_BIBLIOGRAPHY:
-
-#+end_src
-
 
 ** org document export to PDF
 
 The custom LaTeX template is stored in the ~texmf~ directory locally, to figure out where it is do:
-#+begin_src zsh
+#+begin_src sh
 kpsewhich -var-value TEXMFHOME
 #+end_src
 
@@ -1379,7 +1314,8 @@ Use the svg package when exporting svg images or graphs into PDF.
 :PROPERTIES:
 :header-args: :tangle yes
 :END:
-All custom functions are preceded by the prefix ~de/~. Small helpers live under ~~/Apps/emacs-config/custom~; larger tools (molecular biology, SVG drawing) live in ~~/Apps/emacs/de-tools~.
+All custom functions are preceded by the prefix ~de/~. On this Linux branch only the inline helpers below are kept; the external
+tools (=DE_fun01.el=, =de-tools=, mote, svg-lib) are left out.
 
 When programming, I often want to move lines/regions up or down, bound to
 =Super-<up>/<down>=.
@@ -1431,178 +1367,6 @@ Resizing windows is counter intuitive, so I'd like up/down/left/right to resize 
 (global-set-key (kbd "s-C-<up>") #'enlarge-window)
 #+end_src
 
-Load my custom functions. These were initially written so I can easily
-copy/paste biosequences when submitting AlphaFold jobs.
-#+begin_src emacs-lisp
-(load "~/Apps/emacs-config/custom/DE_fun01.el" t nil t)
-#+end_src
-
-#+begin_src emacs-lisp
-;; add my custom programs/functions to load-path
-;; this includes molecular biology and svg drawing tools
-(add-to-list 'load-path "~/Apps/emacs/de-tools")
-(require 'molbio-utils)
-(require 'text-boxes)
-(require 'protein-diagrams)
-#+end_src
-
-** Molecular Biology work
-[2025-11-30 Sun] moved to ~~/Apps/emacs/de-tools/molbio-utils.el~, including the ~dynamic blocks~ for repetitive wet lab tasks (e.g. setting up a PCR or HiFi assembly).
-
-
-* Org-agenda
-:PROPERTIES:
-:header-args: :tangle yes
-:END:
-I use org-mode for scheduling. Agenda items live in ~org-directory~ (every
-.org file there is picked up) plus my work schedule file.
-
-#+begin_src emacs-lisp
-;; setup org-agenda keybinding to `C-c a`
-(global-set-key (kbd "C-c a") #'org-agenda)
-
-;; all agenda files live here; any new .org file in this directory is picked up
-(setq org-directory "~/Documents/org-agenda/")
-(setq org-agenda-files (list org-directory "~/Work/org/schedules.org"))
-
-;; TODO workflow: WAIT = waiting on reagents/collaborators (asks for a note)
-(setq org-todo-keywords
-      '((sequence "TODO(t)" "WAIT(w@)" "|" "DONE(d)" "CANCELLED(c)")))
-(setq org-log-done 'time
-      org-log-into-drawer t)
-
-;; agenda defaults
-(setq org-agenda-span 'week
-      org-agenda-start-on-weekday 1
-      org-agenda-skip-scheduled-if-done t
-      org-agenda-skip-deadline-if-done t
-      org-deadline-warning-days 5
-      org-agenda-window-setup 'current-window)
-
-;; numeric priorities, e.g. =* TODO [#1] item= (1 = highest)
-(setq org-priority-highest 1
-      org-priority-lowest 5
-      org-priority-default 3)
-#+end_src
-
-A convenient aspect of the org calendar system is that you can do arithmetic very easily. When you invoke a calendar minibuffer (e.g. via =C-c != or =C-c .=) you can simply just do ~+4w~ to set a date 4-weeks from today.
-
-The syntax for relative dates is:
-+N unit or -N unit
-
-Where:
-+ or - : Specifies addition or subtraction from the current date/time.
-  N    : Is the number of units.
-  unit : Is a letter for the time unit:
-
-  h for hours (relative to current time)
-  d for days (relative to today at midnight)
-  w for weeks (relative to today at midnight)
-  m for months (relative to today at midnight)
-  y for years (relative to today at midnight)
-
-I asked Claude to write this function to conveniently enter a range of dates for meetings. Useful for recurring meetings:
-#+begin_src emacs-lisp
-(defun de/org-read-time-range ()
-  "Prompt until a valid HH:MM or HH:MM-HH:MM string is entered."
-  (let (str)
-    (while (not (and str (string-match-p
-                          "\\`[0-2][0-9]:[0-5][0-9]\\(?:-[0-2][0-9]:[0-5][0-9]\\)?\\'" str)))
-      (setq str (read-string "Time range (HH:MM-HH:MM): " nil nil str)))
-    str))
-
-(defun de/org-insert-meeting-series (start-date time-range weeks count title)
-  "Insert COUNT dated :MEETING: sub-headings titled TITLE at the end of the subtree.
-Each is spaced WEEKS weeks apart and carries an active timestamp, so it
-shows up in the agenda.  Dates are computed on the calendar (at noon), so
-daylight saving changes cannot shift them."
-  (interactive
-   (list (org-read-date nil nil nil "Start date: ")
-         (de/org-read-time-range)
-         (read-number "Weeks between meetings: " 1)
-         (read-number "How many occurrences to insert: " 10)
-         (read-string "Title: " "TBD")))
-  (let* ((start (org-parse-time-string start-date))
-         (day (nth 3 start)) (month (nth 4 start)) (year (nth 5 start))
-         (stars (make-string (1+ (or (org-current-level) 1)) ?*)))
-    ;; move to a clean line boundary after the current entry
-    (if (org-before-first-heading-p)
-        (beginning-of-line)
-      (org-end-of-subtree t)
-      (if (eobp)
-          (unless (bolp) (insert "\n"))
-        (forward-char 1)))
-    (dotimes (i count)
-      (let ((time (encode-time 0 0 12 (+ day (* i weeks 7)) month year)))
-        (insert (format "%s %s :MEETING:\n<%s %s>\n"
-                        stars title
-                        (format-time-string "%Y-%m-%d %a" time)
-                        time-range))))))
-#+end_src
-
-
-* Org-capture setup
-:PROPERTIES:
-:header-args: :tangle yes
-:END:
-
-In the templates here's what each placeholder means:
-~%?~ is where the cursor will be placed for you to start typing
-~%i~ is the initial content
-~%a~ is an automatic link to the location where you initiated the capture
-~%U~ inserts a timestamp
-~%T~ prompts you date and time. Simply enter the date first and click on the desired date in the minibuffer
-
-To prompt for the entry in the minibuffer. use ~%^{prompt}~.
-Enter time in a 24-hour format.
-
-You can add priorities to each TODO or notes by adding a =[#1]= (a numeric value to each tag). For example:
-=* TODO [#1] my TODO item.=
-
-Generally, the notes are meant to be refiled so that it would show up when you run =M-x notes-list=. Plain TODO items (=t=) only show up in the agenda's TODO list; use the Scheduled TODO template (=s=) to put them on the calendar.
-
-#+begin_src emacs-lisp
-;; set =C-c c= to do org-capture
-(define-key global-map (kbd "C-c c") #'org-capture)
-
-;; set templates (relative file names resolve against `org-directory')
-(setq org-capture-templates
-      '(("t" "TODO" entry (file+headline "tasks.org" "Tasks")
-         "* TODO %?\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i" :prepend t :empty-lines 1)
-        ("s" "Scheduled TODO" entry (file+headline "tasks.org" "Tasks")
-         "* TODO %?\nSCHEDULED: %^t\n:PROPERTIES:\n:CREATED: %U\n:END:\n%i" :prepend t :empty-lines 1)
-        ("n" "Note" entry (file+headline "notes.org" "Notes")
-         "* %^{TITLE} :NOTE:\n#+DATE: %<%Y-%m-%d %a>\n#+FILETAGS: note\n#+SUMMARY: %^{SUMMARY}\n#+ICON: material/notebook\n%?\n" :prepend t :empty-lines 1)
-        ("m" "Meeting" entry (file+headline "meetings.org" "Meetings")
-         "* %? :MEETING:\n%^T\n- Location: %^{Location}\n- Participants: %^{Participants}\n- Agenda:\n  - %^{Agenda}\n" :prepend t :empty-lines 1)
-        ("e" "Event" entry (file+headline "events.org" "Events")
-         "* %? :EVENT:\n%^T\n- Location: %^{Location}\n-  %i\n" :prepend t :empty-lines 1)))
-
-(defun de/org-sort-entries-by-date ()
-  "Sort entries of events.org / meetings.org by date after a successful capture."
-  (when (and (not org-note-abort)
-             buffer-file-name
-             (member (file-name-nondirectory buffer-file-name)
-                     '("events.org" "meetings.org")))
-    (save-excursion
-      (goto-char (point-min))
-      (when (re-search-forward "^\\* " nil t)
-        (org-sort-entries nil ?T)))))
-
-(add-hook 'org-capture-after-finalize-hook #'de/org-sort-entries-by-date)
-
-;; configure refile targets: complete as file/heading/subheading in one step
-(setq org-refile-targets '((nil :maxlevel . 3)
-                           (org-agenda-files :maxlevel . 3)
-                           ("notes.org" :maxlevel . 2)))
-(setq org-refile-use-outline-path 'file
-      org-outline-path-complete-in-steps nil)
-#+end_src
-
-The workflow is such: do =C-c c= and choose a template, then do =C-c C-c= to complete the capture. Do =C-c C-k= to abort capture.
-
-To refile the captured notes and todo lists, do =C-c C-w=, entries can be refiled to files listed in ~org-agenda-files~ (and =notes.org=), completing as =file/heading=.
-
 
 * Miscellaneous support
 :PROPERTIES:
@@ -1633,36 +1397,11 @@ I started learning TypeScript. Note regarding the Emacs-style regex. ~\\.~ is to
 (add-to-list 'major-mode-remap-alist '(typescript-mode . typescript-ts-mode))
 #+end_src
 
-Use citar to manage/access up-to-date bibliography in Zotero. The global
-bibliography is for notes; manuscripts use their own =references.bib= (see the
-manuscript workflow under the citeproc notes).
+Embark: act on the thing at point or on a completion candidate.
 #+begin_src emacs-lisp
-(use-package citar
-  :no-require
-  :custom
-  (org-cite-global-bibliography '("~/Work/org/my_bibliography.bib"))
-  (org-cite-insert-processor 'citar)
-  (org-cite-follow-processor 'citar)
-  (org-cite-activate-processor 'citar)
-  (citar-bibliography org-cite-global-bibliography)
-  ;; complete citation keys after typing @
-  :hook (org-mode . citar-capf-setup)
-  ;; org-cite-insert is also bound to C-c C-x C-@
-  :bind
-  (:map org-mode-map :package org
-        ("C-c b" . org-cite-insert)
-        ("C-c B" . citar-dwim)))
-
 (use-package embark
   :straight t
   :bind ("C-." . embark-act))
-
-;; embark actions on citations (e.g., open url, open pdf, insert key)
-(use-package citar-embark
-  :straight t
-  :after (citar embark)
-  :no-require
-  :config (citar-embark-mode))
 #+end_src
 
 I love org mode but sometimes it's convenient to write documents in markdown

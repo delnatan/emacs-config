@@ -1,0 +1,43 @@
+From 09a392963b5e3aac4f03a1c712bb4b8b5c7b5020 Mon Sep 17 00:00:00 2001
+From: Daniel Elnatan <4480843+delnatan@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 12:13:30 -0700
+Subject: [PATCH 2/5] Fix reference to unbound variable `shutdown`
+
+The re-authentication subscriber in `jupyter-websocket-io` checks
+`shutdown` to decide whether to unsubscribe, but the variable was
+never bound, so a re-authentication after the kernel was shut down
+signaled a `void-variable` error.
+
+* jupyter-server-kernel.el (jupyter-websocket-io): Bind `shutdown`
+and set it when the kernel is shut down.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ jupyter-server-kernel.el | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/jupyter-server-kernel.el b/jupyter-server-kernel.el
+index 6c8e04e..d54fc1f 100644
+--- a/jupyter-server-kernel.el
++++ b/jupyter-server-kernel.el
+@@ -236,7 +236,8 @@ where FN is a single argument function can also be published, in
+ this case FN will be evaluated on KERNEL."
+   (jupyter-launch kernel)
+   (pcase-let* (((cl-struct jupyter-server-kernel server id) kernel))
+-    (letrec ((status-pub (jupyter-publisher))
++    (letrec ((shutdown nil)
++             (status-pub (jupyter-publisher))
+              (reauth-pub (or (gethash server jupyter--reauth-subscribers)
+                              (setf (gethash server jupyter--reauth-subscribers)
+                                    (jupyter-publisher))))
+@@ -317,6 +318,7 @@ this case FN will be evaluated on KERNEL."
+                      (websocket-close ws)
+                      (setq ws nil)))
+                   ('shutdown
++                   (setq shutdown t)
+                    (jupyter-shutdown kernel)
+                    (websocket-close ws)
+                    (setq ws nil))
+-- 
+2.54.0 (Apple Git-157)
+

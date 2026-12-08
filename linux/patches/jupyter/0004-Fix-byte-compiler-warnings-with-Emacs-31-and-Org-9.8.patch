@@ -1,0 +1,324 @@
+From ec5d1e4b8229e813e24955734f268d2e50125671 Mon Sep 17 00:00:00 2001
+From: Daniel Elnatan <4480843+delnatan@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 12:13:53 -0700
+Subject: [PATCH 4/5] Fix byte-compiler warnings with Emacs 31 and Org 9.8
+
+* jupyter-client.el (jupyter-completion-construct-candidates):
+Remove unused variable.
+
+* jupyter-env.el (jupyter-session-with-random-ports): Use `nonl`
+instead of the obsolete bare `any` in `rx`.
+
+* jupyter-messages.el (jupyter-message-lambda): Use `gensym`
+instead of the obsolete `cl-gensym`.
+
+* jupyter-org-client.el (jupyter-org--src-content-indentation): New
+function.  `org-edit-src-content-indentation` was renamed to
+`org-src-content-indentation` in Org 9.8.
+(jupyter-org--append-to-example-block): Use it.
+(org-babel-jupyter-session-initiated-p, org-element-type): Fix
+declared argument lists.
+
+* jupyter-org-extensions.el (org-babel-jupyter-session-initiated-p)
+(org-element-type): Fix declared argument lists.
+
+* jupyter-repl.el (jupyter-repl-replace-cell-code):
+* jupyter-rest-api.el (jupyter-api-insert-model-content): Suppress
+obsolescence warning for `replace-buffer-contents`, its replacement
+`replace-region-contents` has a different signature before Emacs 31.
+
+* jupyter-repl.el (jupyter-repl-pop-to-buffer):
+* jupyter-server-kernel.el (jupyter-websocket-io):
+* ob-jupyter.el (org-babel-jupyter-initiate-client): Use `if-let*`/`when-let*`
+instead of the obsolete `if-let`/`when-let`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ jupyter-client.el         | 99 +++++++++++++++++++--------------------
+ jupyter-env.el            |  2 +-
+ jupyter-messages.el       |  2 +-
+ jupyter-org-client.el     | 16 +++++--
+ jupyter-org-extensions.el |  4 +-
+ jupyter-repl.el           |  8 +++-
+ jupyter-rest-api.el       |  6 ++-
+ jupyter-server-kernel.el  |  2 +-
+ ob-jupyter.el             |  2 +-
+ 9 files changed, 78 insertions(+), 63 deletions(-)
+
+diff --git a/jupyter-client.el b/jupyter-client.el
+index 8232dcd..c2d355c 100644
+--- a/jupyter-client.el
++++ b/jupyter-client.el
+@@ -1511,58 +1511,57 @@ kernel, but the prefix used by `jupyter-completion-at-point'.  See
+ MATCHES are the completion matches returned by the kernel,
+ METADATA is any extra data associated with MATCHES that was
+ supplied by the kernel."
+-  (let (buf)
+-    (with-temp-buffer
++  (with-temp-buffer
++    (cl-loop
++     for i from 0 below (length matches)
++     for match = (aref matches i)
++     do
++     (put-text-property 0 1 'docsig match match)
++     (cond
++      ((string-match jupyter-completion-argument-regexp match)
++       (let* ((str match)
++              (args-str (match-string 1 str))
++              (end (match-end 1))
++              (path (match-string 2 str))
++              (line (string-to-number (match-string 3 str)))
++              (snippet (progn
++                         (erase-buffer)
++                         (insert args-str)
++                         (goto-char (point-min))
++                         (jupyter-completion--make-arg-snippet
++                          (jupyter-completion--arg-extract)))))
++         (setq match (aset matches i (substring match 0 end)))
++         (put-text-property 0 1 'snippet snippet match)
++         (put-text-property 0 1 'location (cons path line) match)))
++      ;; TODO: This is specific to the results that
++      ;; the python kernel returns, make a support
++      ;; function?
++      ((string-match-p "\\." match)
++       (aset matches i (car (last (split-string match "\\."))))))))
++  ;; When a type is supplied add it as an annotation
++  (when-let* ((types (plist-get metadata :_jupyter_types_experimental))
++              (lengths (mapcar #'length matches)))
++    (let ((max-len (apply #'max lengths)))
+       (cl-loop
+-       for i from 0 below (length matches)
++       for i from 0 below
++       ;; For safety, ensure the lengths are the same which is
++       ;; usually the case, but sometimes a kernel may not return
++       ;; lists of the same length.  Seen for example in IJulia.
++       (min (length matches) (length types))
++       ;; These are typically in the same order.
+        for match = (aref matches i)
+-       do
+-       (put-text-property 0 1 'docsig match match)
+-       (cond
+-        ((string-match jupyter-completion-argument-regexp match)
+-         (let* ((str match)
+-                (args-str (match-string 1 str))
+-                (end (match-end 1))
+-                (path (match-string 2 str))
+-                (line (string-to-number (match-string 3 str)))
+-                (snippet (progn
+-                           (erase-buffer)
+-                           (insert args-str)
+-                           (goto-char (point-min))
+-                           (jupyter-completion--make-arg-snippet
+-                            (jupyter-completion--arg-extract)))))
+-           (setq match (aset matches i (substring match 0 end)))
+-           (put-text-property 0 1 'snippet snippet match)
+-           (put-text-property 0 1 'location (cons path line) match)))
+-        ;; TODO: This is specific to the results that
+-        ;; the python kernel returns, make a support
+-        ;; function?
+-        ((string-match-p "\\." match)
+-         (aset matches i (car (last (split-string match "\\."))))))))
+-    ;; When a type is supplied add it as an annotation
+-    (when-let* ((types (plist-get metadata :_jupyter_types_experimental))
+-                (lengths (mapcar #'length matches)))
+-      (let ((max-len (apply #'max lengths)))
+-        (cl-loop
+-         for i from 0 below
+-         ;; For safety, ensure the lengths are the same which is
+-         ;; usually the case, but sometimes a kernel may not return
+-         ;; lists of the same length.  Seen for example in IJulia.
+-         (min (length matches) (length types))
+-         ;; These are typically in the same order.
+-         for match = (aref matches i)
+-         for meta = (aref types i)
+-         do (let* ((prefix (make-string (1+ (- max-len (length match))) ?\s))
+-                   (annot (concat prefix (plist-get meta :type)))
+-                   (sig (plist-get meta :signature)))
+-              (put-text-property
+-               0 1 'docsig
+-               (concat (get-text-property 0 'docsig match) sig) match)
+-              (put-text-property 0 1 'annot annot match)))))
+-    ;; FIXME To get rid of this conversion use `json-array-type', be
+-    ;; sure to change places where it is assumed that there are
+-    ;; vectors.
+-    (append matches nil)))
++       for meta = (aref types i)
++       do (let* ((prefix (make-string (1+ (- max-len (length match))) ?\s))
++                 (annot (concat prefix (plist-get meta :type)))
++                 (sig (plist-get meta :signature)))
++            (put-text-property
++             0 1 'docsig
++             (concat (get-text-property 0 'docsig match) sig) match)
++            (put-text-property 0 1 'annot annot match)))))
++  ;; FIXME To get rid of this conversion use `json-array-type', be
++  ;; sure to change places where it is assumed that there are
++  ;; vectors.
++  (append matches nil))
+ 
+ ;;;;; Completion at point interface
+ 
+diff --git a/jupyter-env.el b/jupyter-env.el
+index 00fabaa..f99738b 100644
+--- a/jupyter-env.el
++++ b/jupyter-env.el
+@@ -167,7 +167,7 @@ The session can be used to write a connection file, see
+         (and (process-live-p process)
+              (goto-char (point-min))
+              (re-search-forward (rx "Connection file: "
+-                                    (group (+ any) ".json")
++                                    (group (+ nonl) ".json")
+                                     (* whitespace) line-end)
+                                 nil t)))
+       (let* ((conn-file (concat
+diff --git a/jupyter-messages.el b/jupyter-messages.el
+index a4a7567..ae5aaa2 100644
+--- a/jupyter-messages.el
++++ b/jupyter-messages.el
+@@ -569,7 +569,7 @@ bound to the corresponding value of KEY in the
+ case, VAL will be bound to the value of the MIMETYPE found in the
+ `jupyter-message-data' of the message."
+   (declare (indent defun) (debug ((&rest [&or symbolp (symbolp symbolp)]) body)))
+-  (let ((msg (cl-gensym "msg"))
++  (let ((msg (gensym "msg"))
+         content-keys
+         data-keys)
+     (while (car keys)
+diff --git a/jupyter-org-client.el b/jupyter-org-client.el
+index d84481e..4515c42 100644
+--- a/jupyter-org-client.el
++++ b/jupyter-org-client.el
+@@ -33,11 +33,11 @@
+ (declare-function org-babel-python-table-or-string "ob-python" (results))
+ (declare-function org-babel-jupyter-initiate-session "ob-jupyter" (&optional session params))
+ (declare-function org-babel-jupyter-src-block-session "ob-jupyter" ())
+-(declare-function org-babel-jupyter-session-initiated-p "ob-jupyter" (params))
++(declare-function org-babel-jupyter-session-initiated-p "ob-jupyter" (params &optional noerror))
+ (declare-function org-babel-jupyter-language-p "ob-jupyter" (lang))
+ (declare-function org-element-context "org-element" (&optional element))
+ (declare-function org-element-create "org-element" (type &optional props &rest children))
+-(declare-function org-element-type "org-element" (element))
++(declare-function org-element-type "org-element" (element &optional anonymous))
+ (declare-function org-element-normalize-string "org-element" (s))
+ (declare-function org-element-at-point "org-element" ())
+ (declare-function org-element-parse-buffer "org-element" (&optional granularity visible-only))
+@@ -1641,6 +1641,14 @@ non-nil, ensure that the appended TEXT begins on a newline."
+                      (jupyter-org-scalar
+                       (jupyter-org-strip-last-newline tail))))))))))
+ 
++(defun jupyter-org--src-content-indentation ()
++  "Return the indentation used for the contents of Org blocks.
++`org-edit-src-content-indentation' was renamed to
++`org-src-content-indentation' in Org 9.8."
++  (if (boundp 'org-src-content-indentation)
++      org-src-content-indentation
++    (with-no-warnings org-edit-src-content-indentation)))
++
+ (defun jupyter-org--append-to-example-block (text keep-newline)
+   "Append TEXT to the end of the current example block.
+ `point' is assumed to be at the end of the last line of the
+@@ -1655,9 +1663,9 @@ TEXT."
+   (setq text (org-element-normalize-string text))
+   ;; From `org-element-example-block-interpreter'
+   (when (and (not org-src-preserve-indentation)
+-             (/= 0 org-edit-src-content-indentation)
++             (/= 0 (jupyter-org--src-content-indentation))
+              (version<= "9.2" (org-version)))
+-    (let ((ind (make-string org-edit-src-content-indentation ?\s))
++    (let ((ind (make-string (jupyter-org--src-content-indentation) ?\s))
+           head tail)
+       (if keep-newline
+           (setq head ""
+diff --git a/jupyter-org-extensions.el b/jupyter-org-extensions.el
+index 1f747c7..424ad49 100644
+--- a/jupyter-org-extensions.el
++++ b/jupyter-org-extensions.el
+@@ -32,7 +32,7 @@
+ (eval-when-compile (require 'subr-x))
+ 
+ (declare-function org-babel-jupyter-initiate-session "ob-jupyter" (&optional session params))
+-(declare-function org-babel-jupyter-session-initiated-p "ob-jupyter" (&optional session params))
++(declare-function org-babel-jupyter-session-initiated-p "ob-jupyter" (params &optional noerror))
+ (declare-function org-babel-jupyter-src-block-session "ob-jupyter" ())
+ (declare-function org-babel-jupyter-language-p "ob-jupyter" (lang))
+ (declare-function org-in-src-block-p "org" (&optional inside))
+@@ -41,7 +41,7 @@
+ (declare-function org-fold-show-context "org-fold" (&optional key))
+ (declare-function org-next-line-empty-p "org" ())
+ (declare-function org-element-context "org-element" (&optional element))
+-(declare-function org-element-type "org-element" (element))
++(declare-function org-element-type "org-element" (element &optional anonymous))
+ (declare-function org-element-property "org-element" (property element))
+ (declare-function org-element-interpret-data "org-element" (data))
+ (declare-function org-element-at-point "org-element" ())
+diff --git a/jupyter-repl.el b/jupyter-repl.el
+index 8af9523..cb08083 100644
+--- a/jupyter-repl.el
++++ b/jupyter-repl.el
+@@ -817,7 +817,11 @@ cell code will be erased and NEW-CODE inserted in its place."
+                            (- (point-max) (point-min)))))
+             (run-hook-with-args
+              'before-change-functions beg end)
+-            (replace-buffer-contents new-code)
++            ;; Obsolete in Emacs 31 in favor of
++            ;; `replace-region-contents', whose signature differs in
++            ;; earlier versions.
++            (with-suppressed-warnings ((obsolete replace-buffer-contents))
++              (replace-buffer-contents new-code))
+             (run-hook-with-args
+              'after-change-functions
+              beg (+ beg new-len) (- end beg)))))
+@@ -1976,7 +1980,7 @@ from the kernel."
+ (defun jupyter-repl-pop-to-buffer ()
+   "Switch to the REPL buffer of the `jupyter-current-client'."
+   (interactive)
+-  (if-let ((client jupyter-current-client))
++  (if-let* ((client jupyter-current-client))
+       (progn
+         (jupyter-resurrect-repl client)
+         (jupyter-with-repl-buffer client
+diff --git a/jupyter-rest-api.el b/jupyter-rest-api.el
+index 102f21e..512dab9 100644
+--- a/jupyter-rest-api.el
++++ b/jupyter-rest-api.el
+@@ -1148,7 +1148,11 @@ contents bounded by BEG and END.  BEG and END default to
+       (widen)
+       (when (or beg end)
+         (narrow-to-region (or beg (point-min)) (or end (point-max)))))
+-    (if replace (replace-buffer-contents source)
++    (if replace
++        ;; Obsolete in Emacs 31 in favor of `replace-region-contents',
++        ;; whose signature differs in earlier versions.
++        (with-suppressed-warnings ((obsolete replace-buffer-contents))
++          (replace-buffer-contents source))
+       (insert-buffer-substring source))))
+ 
+ (provide 'jupyter-rest-api)
+diff --git a/jupyter-server-kernel.el b/jupyter-server-kernel.el
+index d54fc1f..1e1a1fe 100644
+--- a/jupyter-server-kernel.el
++++ b/jupyter-server-kernel.el
+@@ -283,7 +283,7 @@ this case FN will be evaluated on KERNEL."
+                  ;; TODO: on-error publishes to status-pub
+                  :on-message
+                  (lambda (_ws frame)
+-                   (when-let ((response (jupyter-server-kernel-parse-frame frame)))
++                   (when-let* ((response (jupyter-server-kernel-parse-frame frame)))
+                      (pcase (websocket-frame-opcode frame)
+                        ((or 'text 'binary 'continuation)
+                         (let ((msg (jupyter-read-plist-from-string response)))
+diff --git a/ob-jupyter.el b/ob-jupyter.el
+index c7949d4..a728c84 100644
+--- a/ob-jupyter.el
++++ b/ob-jupyter.el
+@@ -367,7 +367,7 @@ session."
+     (org-babel-jupyter-aliases-from-kernelspecs
+      nil (jupyter-kernelspecs server))
+     (let ((sname (file-local-name rsession)))
+-      (if-let ((id (jupyter-server-kernel-id-from-name server sname)))
++      (if-let* ((id (jupyter-server-kernel-id-from-name server sname)))
+           ;; Connecting to an existing kernel
+           (cl-destructuring-bind (&key name id &allow-other-keys)
+               (or (ignore-errors (jupyter-api-get-kernel server id))
+-- 
+2.54.0 (Apple Git-157)
+

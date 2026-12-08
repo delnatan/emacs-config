@@ -1,0 +1,85 @@
+From d9a8c5640f8e1cc111817320b3e4c6a6ebb7fa6b Mon Sep 17 00:00:00 2001
+From: Daniel Elnatan <4480843+delnatan@users.noreply.github.com>
+Date: Tue, 24 Nov 2026 10:04:00 -0800
+Subject: [PATCH] Always drain subprocess stderr to avoid blocking on a full
+ pipe
+
+The stderr pipe of a subprocess started by `zmq-start-process' was
+created with `:stop' unless debugging, so its output was never read.
+Once the subprocess wrote enough to stderr to fill the pipe buffer
+(64 KB on macOS), e.g. through repeated `message' calls such as
+Emacs 31's EIEIO obsolescence warnings, it blocked forever in write()
+and stopped processing events.
+
+Now the pipe is always read.  When not debugging, only the most recent
+`zmq-subprocess-stderr-max-size' characters are kept in its buffer.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ zmq.el | 32 +++++++++++++++++++++++++++++++-
+ 1 file changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/zmq.el b/zmq.el
+index fb96717..6e7a162 100644
+--- a/zmq.el
++++ b/zmq.el
+@@ -209,6 +209,30 @@ Send backtraces as subprocess errors to the parent Emacs process.
+ In addition, log any stderr messages produced by the subprocess
+ as messages in the parent Emacs process.")
+ 
++(defvar zmq-subprocess-stderr-max-size 16384
++  "Maximum number of characters of subprocess stderr to retain.
++When a subprocess is not being debugged, its stderr is still read
++continuously, to prevent the subprocess from blocking on a full
++pipe, but only the most recent output, up to this many
++characters, is kept in the stderr process buffer.")
++
++(defun zmq--subprocess-stderr-filter (process output)
++  "Insert OUTPUT at the end of PROCESS' buffer.
++Unless PROCESS has a non-nil :debug property, truncate the buffer
++so that it holds at most `zmq-subprocess-stderr-max-size'
++characters.  When debugging, the buffer is emptied by
++`zmq--subprocess-handle-stderr' instead."
++  (let ((buffer (process-buffer process)))
++    (when (buffer-live-p buffer)
++      (with-current-buffer buffer
++        (save-excursion
++          (goto-char (point-max))
++          (insert output)
++          (unless (process-get process :debug)
++            (let ((excess (- (buffer-size) zmq-subprocess-stderr-max-size)))
++              (when (> excess 0)
++                (delete-region (point-min) (+ (point-min) excess))))))))))
++
+ (defvar zmq-backtrace nil
+   "The backtrace stored when debugging the subprocess.")
+ 
+@@ -466,11 +490,16 @@ Emacs process."
+          ;; stderr is split from stdout since the former is used by
+          ;; Emacs to print messages that we don't want intermixed
+          ;; with what the subprocess returns.
++         ;;
++         ;; The pipe is always read, even when not debugging.  If it
++         ;; were left unread, the subprocess would block forever in a
++         ;; write to stderr, e.g. from `message', once the pipe's
++         ;; buffer filled up.
+          (stderr (make-pipe-process
+                   :name "zmq stderr"
+                   :buffer (generate-new-buffer " *zmq*")
+                   :noquery t
+-                  :stop (not debug)))
++                  :filter #'zmq--subprocess-stderr-filter))
+          (process (make-process
+                    :name "zmq"
+                    :buffer (or buffer (generate-new-buffer " *zmq*"))
+@@ -488,6 +517,7 @@ Emacs process."
+                              "-L" (file-name-directory zmq-path)
+                              "-l" zmq-path "--eval" cmd))))
+     (process-put process :debug debug)
++    (process-put stderr :debug debug)
+     (process-put process :stderr stderr)
+     (process-put process :filter filter)
+     (process-put process :sentinel sentinel)
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,11 +1,21 @@
-# My Emacs configuration
+# My Emacs configuration (Linux branch)
 
-Emacs was setup using `homebrew` with `emacs-plus@31`.
-Any local packages should be set in "~/Apps/emacs".
+This is the `linux` branch: a trimmed copy of `main` (the macOS setup) that is
+allowed to drift. It leaves out the Homebrew paths, org-agenda/capture,
+citar/Zotero, notes-list and the personal tools (`DE_fun01.el`, `de-tools`,
+`mote`, `svg-lib`).
 
-These are the local packages that the config loads from there:
+Clone the repo to `~/Apps/emacs-config` (`init.el` loads `config.org` from
+there), check out this branch, then run:
 
-- `nano-minimal`: git@github.com:delnatan/nano-minimal.git
-- `notes-list`: git@github.com:delnatan/notes-list.git
-- `jupyter` (built by straight from this local clone): https://github.com/emacs-jupyter/jupyter.git
-- `de-tools`, `de-svg-lib`, `mote-el`: personal packages (no remote)
+    ~/Apps/emacs-config/linux/setup.sh
+
+The script links `init.el` and `early-init.el` into `~/.emacs.d` and puts these local packages in `~/Apps/emacs`:
+
+- `nano-minimal`: https://github.com/delnatan/nano-minimal
+- `jupyter`: upstream plus the fixes in `linux/patches/jupyter`
+- `emacs-zmq`: upstream plus the fix in `linux/patches/emacs-zmq`
+
+It also creates `~/envs/utils` (the default venv) and `~/uv-workspaces`,
+installs `ty`, `basedpyright` and `ruff` with `uv tool install`, and warns
+about missing fonts or programs.

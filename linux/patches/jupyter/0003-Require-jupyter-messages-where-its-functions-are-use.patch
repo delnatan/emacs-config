@@ -1,0 +1,47 @@
+From 9b55f96fae573d1694bb94a8ba561a7de89b4c8d Mon Sep 17 00:00:00 2001
+From: Daniel Elnatan <4480843+delnatan@users.noreply.github.com>
+Date: Mon, 28 Sep 2026 12:13:45 -0700
+Subject: [PATCH 3/5] Require `jupyter-messages` where its functions are used
+
+Both files call functions defined in `jupyter-messages.el` without
+requiring it, which works only when it happens to be loaded already.
+Native compilation compiles each file in a separate process, so it
+warned that `jupyter-message-type`, `jupyter-message-status-idle-p`
+and `jupyter-new-uuid` are not known to be defined.
+
+* jupyter-env.el:
+* jupyter-monads.el: Require `jupyter-messages`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ jupyter-env.el    | 1 +
+ jupyter-monads.el | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/jupyter-env.el b/jupyter-env.el
+index 8775d12..00fabaa 100644
+--- a/jupyter-env.el
++++ b/jupyter-env.el
+@@ -28,6 +28,7 @@
+ ;;; Code:
+ 
+ (require 'jupyter-base)
++(require 'jupyter-messages)
+ (eval-when-compile (require 'subr-x))
+ 
+ (defvar jupyter-runtime-directory nil
+diff --git a/jupyter-monads.el b/jupyter-monads.el
+index fde4aa6..a452c6d 100644
+--- a/jupyter-monads.el
++++ b/jupyter-monads.el
+@@ -40,6 +40,7 @@
+ ;;; Code:
+ 
+ (require 'jupyter-base)
++(require 'jupyter-messages)
+ 
+ (declare-function jupyter-handle-message "jupyter-client")
+ (declare-function jupyter-kernel-io "jupyter-client")
+-- 
+2.54.0 (Apple Git-157)
+
