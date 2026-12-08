@@ -36,7 +36,23 @@ By setting ~:tangle no~ or ~:tangle yes~ you can omit the block from being tangl
 (use-package no-littering
   :straight t
   :init
-  (require 'no-littering))
+  (require 'no-littering)
+  ;; put #autosave# and .#lock files under ~/.emacs.d/var/auto-save/
+  ;; instead of next to the file being edited
+  (no-littering-theme-backups)
+  (setq lock-file-name-transforms
+        `((".*" ,(no-littering-expand-var-file-name "auto-save/") t)))
+  ;; auto-saves are deleted when the buffer is saved; only crash leftovers
+  ;; linger, so prune anything older than two weeks at startup
+  (let ((dir (no-littering-expand-var-file-name "auto-save/"))
+        (cutoff (time-subtract nil (days-to-time 14))))
+    (when (file-directory-p dir)
+      (dolist (f (directory-files dir t "^[^.]"))
+        (when (and (file-regular-p f)
+                   (time-less-p (file-attribute-modification-time
+                                 (file-attributes f))
+                                cutoff))
+          (delete-file f))))))
 
 (set-default-coding-systems 'utf-8)
 (setq inhibit-startup-message t)
@@ -384,6 +400,7 @@ I seldom use =C-v= or =M-v= to move page-by-page. So here I rebind these keybind
 
 * Programming setup
 
+
 ** General setup
 
 Using magit for git project management.
@@ -430,12 +447,17 @@ Since eglot is the LSP client, you can also configure each LSP settings 'globall
   :custom
   (eglot-autoshutdown t)
   :config
-  ;; one global basedpyright (`uv tool install basedpyright') for every
-  ;; project; venv-manager tells it which interpreter to analyze against
+  ;; one global Python server for every project (`uv tool install ty' /
+  ;; `uv tool install basedpyright'); venv-manager starts it against the
+  ;; project's venv.  Switch servers with `venv-manager-python-language-server'.
   (add-to-list 'eglot-server-programs
-               '((python-mode python-ts-mode) "basedpyright-langserver" "--stdio"))
+               '((python-mode python-ts-mode) . venv-manager-eglot-contact))
   (setq-default eglot-workspace-configuration
-                #'venv-manager-eglot-workspace-configuration))
+                #'venv-manager-eglot-workspace-configuration)
+  ;; eglot's didChangeWatchedFiles support opens one kqueue fd per directory,
+  ;; which exhausts Emacs' fd limit on macOS (esp. with a .venv in the
+  ;; project); pyright does its own file watching, so skip the client side.
+  (advice-add 'eglot--watch-globs :override #'ignore))
 #+end_src
 
 For a better eglot experience when looking for functions in a codebase, use consult-eglot
@@ -583,6 +605,7 @@ For a better parenthesis experience, use rainbow-delimiters:
 #+end_src
 
 
+
 ** Python
 
 Simple Python setup using venv for managing environments. I've been using `uv` to manage my Python environments and `venv` for creating separate environments. You can simply run:
@@ -597,13 +620,13 @@ Simple Python setup using venv for managing environments. I've been using `uv` t
 ;; which provides activate-venv & deactivate-venv
 (use-package venv-manager
   :straight nil
-  :load-path "/Users/delnatan/Apps/emacs-config/custom/venv-manager"
+  :load-path "~/Apps/emacs-config/custom/venv-manager"
   :init
   (require 'venv-manager)
   :custom
   (venv-manager-directories
-   '("/Users/delnatan/envs"
-     "/Users/delnatan/uv-workspaces")))
+   '("~/envs"
+     "~/uv-workspaces")))
 
 ;; set the default python to 'utils' (remember to create this!)
 (activate-venv "utils")
@@ -700,24 +723,49 @@ Simple Python setup using venv for managing environments. I've been using `uv` t
 #+end_src
 
 
+
 ** Jupyter setup
 
-I'm using my own fork of the jupyter package because I don't like the default
-behavior of the jupyter-display buffer when using a jupyter kernel. A new frame
-would be made, rather than being re-used, if the window associated with the
-kernel does not belong to the same frame. This became annoying when I use a
-second monitor to have a separate frame for displaying plots and text output
-from the jupyter kernel.
-
 The package is built from a local clone at =~/Apps/emacs/jupyter=, using
-whichever branch is checked out there (no =:branch= in the recipe on purpose).
-Its =master= includes a fix for the kernel getting stuck as "busy" when a
-message handler re-enters the ioloop's process filter. The =emacs-31-compat=
-branch additionally fixes native-comp warnings under Emacs 31 / Org 9.8 and an
-unbound =shutdown= variable in =jupyter-server-kernel.el=. After switching
-branches or editing the clone, run =M-x straight-rebuild-package RET jupyter=.
+whichever branch is checked out there (no =:branch= in the recipe on purpose),
+because upstream still lacks bug fixes I need. Its =master= includes a fix for
+the kernel getting stuck as "busy" when a message handler re-enters the ioloop's
+process filter. The =emacs-31-compat= branch additionally fixes native-comp
+warnings under Emacs 31 / Org 9.8 and an unbound =shutdown= variable in
+=jupyter-server-kernel.el=. After switching branches or editing the clone, run
+=M-x straight-rebuild-package RET jupyter=.
+
+Last checked [2026-10-28]: upstream master (=05ea840=, 2026-07-20) has none of
+these fixes. The "busy" bug is issue #628 and Emacs 31 compatibility is PR #625
+/ issue #619, all still open. Once they're resolved upstream, drop
+=:local-repo= and go back to the stock recipe.
+
+The jupyter-display buffer is kept in an existing window (including one in
+another visible frame, e.g. a plotting frame on a second monitor) by the
+=display-buffer-alist= entry below; no fork needed for that.
+
+Its dependency =zmq= is likewise built from a local clone at
+=~/Apps/emacs/emacs-zmq=, on branch =fix-stderr-pipe-blocking=. Upstream starts
+the ioloop subprocess with its stderr pipe stopped, so it's never read. Once
+64 KB of output piles up (e.g. Emacs 31's EIEIO "obsolete initarg" warnings),
+the subprocess blocks and the kernel looks stuck at "busy". Workaround for a
+stuck session:
+=(dolist (p (process-list)) (when (string-prefix-p "zmq stderr" (process-name p)) (continue-process p)))=.
+The =zmq= recipe must come before =jupyter= so straight uses it for the
+dependency. Rebuilding =zmq= deletes =emacs-zmq.dylib=, which is downloaded
+again on the next load.
+
+Last checked [2026-11-24]: the bug is emacs-zmq issue #53, fixed by PR #54
+(still open). Once it's merged, drop this recipe. The jupyter side (the
+warnings) is also fixed on =emacs-31-compat= and in PR #625.
 
 #+begin_src emacs-lisp
+(use-package zmq
+  :straight (zmq :type git :host github :repo "nnicandro/emacs-zmq"
+                 :local-repo "~/Apps/emacs/emacs-zmq"
+                 :files (:defaults "Makefile" "src" "zmq-pkg.el"))
+  :defer t)
+
 (use-package jupyter
   :straight (jupyter :type git :host github :repo "emacs-jupyter/jupyter"
                      :local-repo "~/Apps/emacs/jupyter"
@@ -1386,7 +1434,7 @@ Resizing windows is counter intuitive, so I'd like up/down/left/right to resize 
 Load my custom functions. These were initially written so I can easily
 copy/paste biosequences when submitting AlphaFold jobs.
 #+begin_src emacs-lisp
-(load "/Users/delnatan/Apps/emacs-config/custom/DE_fun01.el" t nil t)
+(load "~/Apps/emacs-config/custom/DE_fun01.el" t nil t)
 #+end_src
 
 #+begin_src emacs-lisp

@@ -37,10 +37,19 @@
   :type 'boolean
   :group 'venv-manager)
 
+(defcustom venv-manager-python-language-server 'ty
+  "Language server `venv-manager-eglot-contact' starts for Python buffers.
+Changing it affects servers started afterwards; run `eglot-shutdown' and
+reopen a Python file to switch an existing project."
+  :type '(choice (const :tag "ty (Astral)" ty)
+                 (const :tag "basedpyright" basedpyright))
+  :group 'venv-manager)
+
 (defvar venv-manager-current-venv nil
   "Path to currently activated virtual environment.")
 
 (defvar eshell-path-env)
+(declare-function project-root "project" (project))
 
 (defun venv-manager--get-bin-path (venv-path)
   "Get the bin directory path for VENV-PATH."
@@ -169,24 +178,96 @@ Returns the .venv directory path, or nil if none is found."
     (when root
       (expand-file-name ".venv" root))))
 
+(defun venv-manager--workspace-members (root)
+  "Return the member directories of the uv workspace rooted at ROOT.
+Reads `members' from the [tool.uv.workspace] table of ROOT's
+pyproject.toml, resolving relative entries and globs against ROOT.
+Returns nil if ROOT is not a uv workspace."
+  (let ((pyproject (expand-file-name "pyproject.toml" root)))
+    (when (file-readable-p pyproject)
+      (with-temp-buffer
+        (insert-file-contents pyproject)
+        (when (re-search-forward "^\\[tool\\.uv\\.workspace\\]" nil t)
+          (let ((table-end (save-excursion
+                             (if (re-search-forward "^\\[" nil t)
+                                 (point)
+                               (point-max)))))
+            (when (re-search-forward "^members[ \t]*=[ \t]*\\[" table-end t)
+              (let ((list-end (save-excursion (search-forward "]" table-end t)))
+                    members)
+                (while (re-search-forward "[\"']\\([^\"']+\\)[\"']" list-end t)
+                  (setq members
+                        (nconc members
+                               (file-expand-wildcards
+                                (expand-file-name (match-string 1) root)))))
+                members))))))))
+
+(defun venv-manager--find-workspace-venv (dir)
+  "Return the venv of a uv workspace that has DIR inside one of its members.
+Only workspaces found by `venv-manager--list-venvs' are considered."
+  (let ((dir (file-name-as-directory (file-truename dir))))
+    (seq-some
+     (lambda (entry)
+       (let* ((venv (cdr entry))
+              (root (file-name-directory (directory-file-name venv))))
+         (when (seq-some (lambda (member)
+                           (string-prefix-p
+                            (file-name-as-directory (file-truename member)) dir))
+                         (venv-manager--workspace-members root))
+           venv)))
+     (venv-manager--list-venvs))))
+
+(defun venv-manager--project-venv (dir)
+  "Return the venv that belongs to the project containing DIR, or nil.
+A uv workspace that lists the project as a member wins over the
+project's own .venv: members are developed together inside the
+workspace, and a member's local .venv is incidental."
+  (let ((dir (file-name-as-directory (expand-file-name dir))))
+    (or (venv-manager--find-workspace-venv dir)
+        (venv-manager--find-project-venv dir))))
+
+(defun venv-manager--venv-for (dir)
+  "Return the venv a language server for DIR should analyze against.
+See `venv-manager--project-venv'; falls back to the venv activated with
+`activate-venv', else nil."
+  (or (venv-manager--project-venv dir)
+      venv-manager-current-venv))
+
+;;;###autoload
+(defun venv-manager-eglot-contact (_interactive project)
+  "Return the command eglot runs to start a Python server for PROJECT.
+Intended as the contact in `eglot-server-programs'.  Starts
+`venv-manager-python-language-server' with VIRTUAL_ENV set to the
+project's venv: ty finds its environment only that way (it ignores the
+`python.pythonPath' setting sent by
+`venv-manager-eglot-workspace-configuration'), and VIRTUAL_ENV takes
+precedence over a .venv in the project root."
+  (let ((venv (venv-manager--venv-for (project-root project)))
+        (server (pcase venv-manager-python-language-server
+                  ('ty '("ty" "server"))
+                  ('basedpyright '("basedpyright-langserver" "--stdio")))))
+    (if venv
+        `("env" ,(concat "VIRTUAL_ENV=" (expand-file-name venv)) ,@server)
+      server)))
+
 ;;;###autoload
 (defun venv-manager-eglot-workspace-configuration (_server)
   "Return eglot workspace settings pointing the language server at a venv.
 Intended as the global value of `eglot-workspace-configuration'.  Eglot
 calls it from a temp buffer whose `default-directory' is the project root
 \(or the requesting file's directory), so a buffer-local value would never
-be seen.  Uses the project's uv .venv if there is one, else the venv
-activated with `activate-venv'."
-  (let ((venv (or (venv-manager--find-project-venv default-directory)
-                  venv-manager-current-venv)))
+be seen.  See `venv-manager--venv-for' for which venv is used."
+  (let ((venv (venv-manager--venv-for default-directory)))
     `(:basedpyright (:analysis (:typeCheckingMode "standard"))
       ,@(when venv
           `(:python (:pythonPath ,(expand-file-name "bin/python" venv)))))))
 
 (defun venv-manager-auto-activate-buffer ()
-  "Buffer-locally configure the Python interpreter from a uv .venv, if found."
+  "Buffer-locally configure the Python interpreter from the project's venv.
+See `venv-manager--project-venv' for how the venv is found."
   (when (and venv-manager-auto-activate buffer-file-name)
-    (let ((venv (venv-manager--find-project-venv buffer-file-name)))
+    (let ((venv (venv-manager--project-venv
+                 (file-name-directory buffer-file-name))))
       (when venv
         (setq-local python-shell-virtualenv-root venv)
         (setq-local python-shell-interpreter (expand-file-name "bin/python" venv))
